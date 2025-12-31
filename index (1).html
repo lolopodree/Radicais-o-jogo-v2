@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Edilson: A Saga Final</title>
+    <style>
+        :root { --accent: #2ecc71; --danger: #ff4757; --ui-bg: rgba(0, 0, 0, 0.9); }
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', sans-serif; color: #fff; user-select: none; touch-action: none; }
+        
+        /* HUD Detalhada */
+        #hud { position: absolute; top: 15px; left: 15px; z-index: 100; width: 250px; }
+        .panel { 
+            background: var(--ui-bg); border-left: 5px solid var(--accent); padding: 12px; 
+            border-radius: 8px; margin-bottom: 8px; backdrop-filter: blur(10px);
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5); cursor: pointer; pointer-events: auto;
+        }
+        .panel.min { height: 20px; overflow: hidden; opacity: 0.6; }
+        .panel h2 { margin: 0; font-size: 11px; text-transform: uppercase; color: var(--accent); letter-spacing: 2px; }
+        .panel p { margin: 8px 0 0; font-size: 14px; font-weight: bold; line-height: 1.4; }
+
+        /* Sistema de Diálogo Cinematográfico */
+        #cutscene { 
+            position: absolute; bottom: 10%; left: 50%; transform: translateX(-50%);
+            width: 85%; max-width: 700px; background: rgba(10,10,10,0.98);
+            border: 2px solid var(--accent); border-radius: 15px; padding: 25px;
+            display: none; z-index: 500; text-align: center; box-shadow: 0 0 50px #000;
+        }
+        #char-name { font-size: 22px; color: var(--accent); font-weight: bold; margin-bottom: 10px; display: block; }
+        #char-text { font-size: 18px; color: #eee; min-height: 50px; }
+
+        /* Telas */
+        .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 1000; background: #020617; }
+        .btn { background: var(--accent); border: none; padding: 18px 50px; font-size: 18px; font-weight: bold; border-radius: 50px; color: #000; cursor: pointer; margin-top: 20px; box-shadow: 0 0 20px var(--accent); }
+
+        /* Controles Mobile */
+        #controls { position: absolute; bottom: 30px; left: 30px; display: grid; grid-template-columns: repeat(3, 70px); gap: 10px; }
+        .key { width: 70px; height: 70px; background: rgba(255,255,255,0.1); border: 2px solid #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 25px; }
+        #fire-btn { position: absolute; bottom: 40px; right: 40px; width: 100px; height: 100px; background: var(--danger); border-radius: 50%; border: 4px solid #fff; display: none; z-index: 60; }
+
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+<div id="hud">
+    <div class="panel" onclick="this.classList.toggle('min')">
+        <h2>OBJETIVO ATUAL</h2>
+        <p id="m-desc">Carregando memórias...</p>
+    </div>
+    <div class="panel">
+        <h2>STATUS DA MISSÃO</h2>
+        <p id="stats-val">✨ 0/20 | 📕 0/7</p>
+    </div>
+</div>
+
+<div id="cutscene">
+    <span id="char-name">NOME</span>
+    <div id="char-text">...</div>
+</div>
+
+<div id="start-screen" class="overlay">
+    <h1 style="font-size: 50px; text-shadow: 0 0 20px var(--accent);">EDILSON</h1>
+    <p>CAPÍTULO 1: O DESPERTAR DO SONHO</p>
+    <button class="btn" onclick="startGame()">INICIAR JOGO</button>
+</div>
+
+<canvas id="game"></canvas>
+
+<div id="controls">
+    <div></div><div class="key" id="up">▲</div><div></div>
+    <div class="key" id="left">◀</div><div class="key" id="down">▼</div><div class="key" id="right">▶</div>
+</div>
+<button id="fire-btn">ATIRAR 🪨</button>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let audioCtx;
+
+// Configuração de Estado (Fases: 1=Coleta, 2=Mago, 3=Bode, 4=Matias Kits, 5=Perseguição)
+let state = { phase: 0, running: false, scoreB: 0, scoreL: 0, kits: 0, loopOffset: 0 };
+const player = { x: 0, y: 0, speed: 5, w: 40, h: 50, color: "#000", sprite: "👦" };
+const partners = []; // Lorenzo, João, Vitor
+const world = { brilhos: [], livros: [], pedras: [], kits: [], obstacles: [] };
+const bode = { x: -200, y: -200, hp: 5, size: 60, speed: 2.5, active: false };
+const mago = { x: -500, y: -500, active: false };
+const inputs = { up: false, down: false, left: false, right: false };
+
+const LIVROS_NOMES = ["Luan", "Pernambuco", "João", "Guijermo", "Bode", "Oxinto", "Gozo"];
+
+function playSound(freq, dur = 0.1) {
+    if(!audioCtx) return;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.frequency.value = freq;
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(); g.gain.exponentialRampToValueAtTime(0.00001, audioCtx.currentTime + dur);
+    osc.stop(audioCtx.currentTime + dur);
+}
+
+function runDialogue(dialogs, callback) {
+    state.running = false;
+    const ui = document.getElementById('cutscene');
+    ui.style.display = 'block';
+    let i = 0;
+    function next() {
+        if(i < dialogs.length) {
+            document.getElementById('char-name').innerText = dialogs[i].name;
+            document.getElementById('char-text').innerText = dialogs[i].text;
+            playSound(440, 0.05);
+            i++;
+            setTimeout(next, 3500);
+        } else {
+            ui.style.display = 'none';
+            state.running = true;
+            if(callback) callback();
+        }
+    }
+    next();
+}
+
+function startGame() {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    document.getElementById('start-screen').style.display = 'none';
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    player.x = canvas.width/2; player.y = canvas.height/2;
+
+    // Gerar Itens Seguros (dentro do mapa)
+    for(let i=0; i<20; i++) world.brilhos.push({x: 50+Math.random()*(canvas.width-100), y: 50+Math.random()*(canvas.height-100)});
+    LIVROS_NOMES.forEach(nome => {
+        world.livros.push({x: 50+Math.random()*(canvas.width-100), y: 50+Math.random()*(canvas.height-100), nome: nome});
+    });
+
+    state.phase = 1;
+    state.running = true;
+    document.getElementById('m-desc').innerText = "MISSÃO: Você está em um sonho. Recupere as 20 Essências Brilhantes e os 7 Livros sagrados dos seus amigos.";
+    mainLoop();
+}
+
+function drawEntity(x, y, color, sprite, label = "") {
+    ctx.fillStyle = "rgba(0,0,0,0.3)"; // Sombra
+    ctx.beginPath(); ctx.ellipse(x+20, y+45, 15, 5, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = color;
+    ctx.fillRect(x+5, y+10, 30, 35); // Corpo
+    ctx.fillStyle = "#ffdbac"; ctx.fillRect(x+8, y-5, 24, 20); // Cabeça
+    ctx.font = "18px Arial"; ctx.fillText(sprite, x+10, y+15);
+    if(label) {
+        ctx.fillStyle = "#fff"; ctx.font = "bold 12px Arial";
+        ctx.fillText(label, x - 10, y - 15);
+    }
+}
+
+function mainLoop() {
+    if(!state.running) { requestAnimationFrame(mainLoop); return; }
+
+    // BG dinâmico
+    ctx.fillStyle = state.phase >= 4 ? "#1e293b" : "#020617";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Movimentação (Funciona em todos os capítulos)
+    if(inputs.up && player.y > 0) player.y -= player.speed;
+    if(inputs.down && player.y < canvas.height-50) player.y += player.speed;
+    if(inputs.left && player.x > 0) player.x -= player.speed;
+    if(inputs.right && player.x < canvas.width-40) player.x += player.speed;
+
+    if(state.phase <= 3) {
+        // --- CAPÍTULO 1 E 2: O SONHO ---
+        drawEntity(player.x, player.y, player.color, player.sprite, "EDILSON");
+
+        // Coleta de Brilhos
+        world.brilhos.forEach((b, i) => {
+            ctx.fillText("✨", b.x, b.y);
+            if(Math.hypot(player.x-b.x, player.y-b.y) < 35) {
+                world.brilhos.splice(i,1); state.scoreB++; playSound(1200);
+            }
+        });
+
+        // Coleta de Livros com Nome
+        world.livros.forEach((l, i) => {
+            ctx.fillText("📕", l.x, l.y);
+            if(Math.hypot(player.x-l.x, player.y-l.y) < 35) {
+                document.getElementById('m-desc').innerText = "Você encontrou o livro de: " + l.nome;
+                world.livros.splice(i,1); state.scoreL++; playSound(800);
+                setTimeout(() => { if(state.phase === 1) document.getElementById('m-desc').innerText = "Continue coletando os itens."; }, 2000);
+            }
+        });
+
+        // Condição do Mago
+        if(state.scoreB >= 20 && state.scoreL >= 7 && state.phase === 1) {
+            state.phase = 2;
+            mago.active = true; mago.x = canvas.width/2 - 20; mago.y = canvas.height/2 - 20;
+            document.getElementById('m-desc').innerText = "MISSÃO: Todos os itens coletados! O Mago apareceu no centro do mapa. Vá falar com ele!";
+        }
+
+        if(mago.active) {
+            ctx.font = "40px Arial"; ctx.fillText("🧙‍♂️", mago.x, mago.y);
+            if(Math.hypot(player.x-mago.x, player.y-mago.y) < 50) {
+                mago.active = false;
+                runDialogue([
+                    {name: "MAGO", text: "Edilson... as memórias voltaram, mas o Bode de Bosta bloqueia sua alma!"},
+                    {name: "MAGO", text: "Ele se alimenta da bosta do mundo. Use estas pedras para destruí-lo!"}
+                ], () => {
+                    state.phase = 3; bode.active = true; bode.x = 50; bode.y = 50;
+                    document.getElementById('fire-btn').style.display = 'block';
+                    document.getElementById('m-desc').innerText = "MISSÃO: DERROTE O BODE DE BOSTA! Use o botão ATIRAR.";
+                });
+            }
+        }
+
+        if(bode.active) {
+            let ang = Math.atan2(player.y-bode.y, player.x-bode.x);
+            bode.x += Math.cos(ang)*bode.speed; bode.y += Math.sin(ang)*bode.speed;
+            ctx.font = `${bode.size}px Arial`; ctx.fillText("🐐", bode.x-20, bode.y+20);
+            if(Math.hypot(player.x-bode.x, player.y-bode.y) < 40) location.reload(); // Morte
+        }
+
+        world.pedras.forEach((p, i) => {
+            p.x += 12; ctx.fillText("🪨", p.x, p.y);
+            if(bode.active && Math.hypot(p.x-bode.x, p.y-bode.y) < 50) {
+                world.pedras.splice(i,1); bode.hp--; bode.size += 20; bode.speed += 1;
+                if(bode.hp <= 0) transitionToMatias();
+            }
+        });
+    } 
+    else if(state.phase === 4) {
+        // --- CAPÍTULO 3: MATIAS E VITOR ---
+        drawEntity(player.x, player.y, "#e74c3c", "🔴", "MATIAS (VOCÊ)");
+        // Vitor segue o Matias
+        let vx = player.x - 50, vy = player.y + 10;
+        partners[0].x += (vx - partners[0].x) * 0.1;
+        partners[0].y += (vy - partners[0].y) * 0.1;
+        drawEntity(partners[0].x, partners[0].y, "#fff", "🥚", "VITOR");
+
+        world.kits.forEach((k, i) => {
+            ctx.fillText("🍾", k.x, k.y);
+            if(Math.hypot(player.x-k.x, player.y-k.y) < 40) {
+                world.kits.splice(i,1); state.kits++;
+                if(state.kits >= 10) transitionToChase();
+            }
+        });
+    }
+    else if(state.phase === 5) {
+        // --- CAPÍTULO 4: PERSEGUIÇÃO FINAL (VISÃO EDILSON) ---
+        state.loopOffset -= 10;
+        if(state.loopOffset < -canvas.width) state.loopOffset = 0;
+
+        // Desenhar Chão em movimento (Loop)
+        ctx.strokeStyle = "rgba(255,255,255,0.1)";
+        for(let i=0; i<canvas.width*2; i+=100) {
+            ctx.beginPath(); ctx.moveTo(i + state.loopOffset, 0); ctx.lineTo(i + state.loopOffset, canvas.height); ctx.stroke();
+        }
+
+        // Vilões fugindo
+        drawEntity(canvas.width - 200, canvas.height/2, "#e74c3c", "🔴", "MATIAS");
+        drawEntity(canvas.width - 250, canvas.height/2 + 40, "#fff", "🥚", "VITOR");
+
+        // Edilson e Equipe
+        drawEntity(player.x, player.y, "#000", "👦", "EDILSON");
+        drawEntity(player.x - 60, player.y - 40, "#3498db", "🧒", "LORENZO");
+        drawEntity(player.x - 60, player.y + 40, "#f1c40f", "👱", "JOÃO");
+
+        // Obstáculos
+        world.obstacles.forEach(o => {
+            o.x -= 12; ctx.fillText("🚧", o.x, o.y);
+            if(o.x < -50) { o.x = canvas.width + 100; o.y = Math.random()*canvas.height; }
+            if(Math.hypot(player.x-o.x, player.y-o.y) < 40) { player.x -= 20; playSound(200); }
+        });
+
+        player.x += 0.3; // Aproximação lenta
+        if(player.x > canvas.width - 400) {
+            state.running = false;
+            alert("VOCÊ PEGOU ELES! OS KITS FORAM RECUPERADOS!");
+            location.reload();
+        }
+    }
+
+    document.getElementById('stats-val').innerText = state.phase < 4 ? `✨ ${state.scoreB}/20 | 📕 ${state.scoreL}/7` : `🍾 Kits: ${state.kits}/10`;
+    requestAnimationFrame(mainLoop);
+}
+
+function transitionToMatias() {
+    bode.active = false;
+    document.getElementById('fire-btn').style.display = 'none';
+    runDialogue([
+        {name: "EDILSON", text: "Consegui... o pesadelo acabou..."},
+        {name: "PERNAMBUCO (VOZ)", text: "EDILSON! ACORDA! O Matias e o Vitor roubaram as bebidas da escola!"},
+        {name: "JOÃO", text: "Eles estão no pátio! Vamos rápido!"}
+    ], () => {
+        state.phase = 4;
+        player.x = 100; player.y = 100;
+        partners.push({x: 50, y: 100}); // Vitor
+        for(let i=0; i<10; i++) world.kits.push({x: Math.random()*canvas.width, y: Math.random()*canvas.height});
+        document.getElementById('m-desc').innerText = "MISSÃO: Você agora é o Matias! Pegue 10 kits de bebidas com a ajuda do Vitor Careca sem ser pego.";
+    });
+}
+
+function transitionToChase() {
+    runDialogue([
+        {name: "MATIAS", text: "Corre Vitor! O Edilson acordou e está vindo com a gangue dele!"},
+        {name: "EDILSON", text: "PEGUEM ELES! NÃO DEIXEM ESCAPAR COM OS KITS!"}
+    ], () => {
+        state.phase = 5;
+        player.x = 150; player.y = canvas.height/2;
+        for(let i=0; i<5; i++) world.obstacles.push({x: canvas.width + i*300, y: Math.random()*canvas.height});
+        document.getElementById('m-desc').innerText = "MISSÃO FINAL: Corra e desvie dos obstáculos para alcançar o Matias e o Vitor!";
+    });
+}
+
+// Controles
+const setKey = (id) => {
+    const e = document.getElementById(id);
+    e.addEventListener('touchstart', (ev) => { ev.preventDefault(); inputs[id] = true; });
+    e.addEventListener('touchend', () => inputs[id] = false);
+};
+['up','down','left','right'].forEach(setKey);
+document.getElementById('fire-btn').onclick = () => { if(state.phase === 3) world.pedras.push({x: player.x, y: player.y}); };
+</script>
+</body>
+</html>
